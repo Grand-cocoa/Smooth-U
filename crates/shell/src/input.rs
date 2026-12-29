@@ -1273,7 +1273,13 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    // 最小化动画期间前台可能暂时是桌面或仍是原窗口，先让可见窗口占据首位。
+                    if !self.st.wins.iter().any(|w| w.hwnd == self.st.active && !w.minimized) {
+                        if let Some(front) = self.st.wins.iter().find(|w| !w.minimized) {
+                            self.recent_windows.activate(front.hwnd);
+                        }
+                    }
+                    self.switch_all = self.recent_windows.snapshot();
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
@@ -1329,7 +1335,7 @@ impl App {
             self.open(What::Switcher, Some(self.here()), None);
         }
     }
-    fn end_switch(&mut self, back: bool) {
+    pub fn end_switch(&mut self, back: bool) {
         if self.panel() == Some(&What::Switcher) {
             self.close(back);
         } else {
@@ -1351,12 +1357,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    self.st.wins.retain(|x| x.hwnd != h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::ALL;
+                    self.act(Act::CloseWindow(h), self.keyboard());
                 }
                 return;
             }
@@ -1382,12 +1383,9 @@ impl App {
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
-            let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
-        });
-        if let Some((i, _)) = best {
+        let Some(&current) = self.st.switch.get(self.st.selected) else { return };
+        let spots = s.page.out.spots.iter().map(|s| (&s.act, s.r));
+        if let Some(i) = switch_neighbor(spots, current, dy).and_then(|h| self.st.switch.iter().position(|&w| w == h)) {
             self.st.selected = i;
             self.dirty |= topic::VIEW;
         }
@@ -1487,6 +1485,17 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
 
+/// 搜索框、关闭按钮也属于可点击区域。上下键按窗口卡片的位置导航，不能直接用控件下标。
+fn switch_neighbor<'a>(spots: impl Iterator<Item = (&'a Act, Rect)> + Clone, current: isize, dy: f32) -> Option<isize> {
+    let cards = spots.filter_map(|(act, r)| match act {
+        Act::Window(h) => Some((*h, r)),
+        _ => None,
+    });
+    let (_, here) = cards.clone().find(|&(h, _)| h == current)?;
+    let distance = |r: Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
+    cards.filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))).map(|(h, _)| h)
+}
+
 /// What a key for a panel does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -1539,6 +1548,24 @@ mod tests {
         assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);
         assert_eq!(answer(Some((&start, 1)), &clips, 1, false), Answer::Open);
         assert_eq!(answer(Some((&clips, 1)), &clips, 2, false), Answer::Move);
+    }
+
+    #[test]
+    fn switcher_arrows_skip_filter_and_close_buttons() {
+        let spots = [
+            (Act::Field(Field::Filter), rect(0., 0., 320., 30.)),
+            (Act::Window(12), rect(0., 40., 150., 100.)),
+            (Act::CloseWindow(12), rect(120., 44., 24., 24.)),
+            (Act::Window(13), rect(160., 40., 150., 100.)),
+            (Act::CloseWindow(13), rect(280., 44., 24., 24.)),
+            (Act::Window(14), rect(0., 150., 150., 100.)),
+            (Act::CloseWindow(14), rect(120., 154., 24., 24.)),
+        ];
+        let next = |current, dy| switch_neighbor(spots.iter().map(|(a, r)| (a, *r)), current, dy);
+        assert_eq!(next(12, 1.0), Some(14));
+        assert_eq!(next(14, -1.0), Some(12));
+        assert_eq!(next(12, -1.0), None);
+        assert_eq!(next(14, 1.0), None);
     }
 
     #[test]

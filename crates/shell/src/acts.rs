@@ -157,9 +157,16 @@ impl App {
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
-                self.st.switch.retain(|x| *x != h);
-                self.switch_all.retain(|x| *x != h);
-                self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+                if self.switch_all.contains(&h) {
+                    smooth_core::switcher::remove(&mut self.st.switch, &mut self.st.selected, h);
+                    self.switch_all.retain(|x| *x != h);
+                    if self.switch_all.is_empty() {
+                        self.end_switch(false);
+                    } else {
+                        // 卡片补位时，静止的鼠标不应选中刚好移到下面的窗口。
+                        self.switch_cursor = Some(self.pointer());
+                    }
+                }
                 self.dirty |= topic::ALL;
                 self.after(Tick::Windows, 200);
             }

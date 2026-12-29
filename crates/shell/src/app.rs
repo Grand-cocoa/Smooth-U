@@ -268,6 +268,8 @@ pub struct App {
     pub tray_hover: Option<tray::Hover>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
+    /// 最近使用顺序跨多次切换保留，switch_all 只记录本次按下 Alt 时的窗口。
+    pub recent_windows: smooth_core::switcher::RecentWindows,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -389,6 +391,7 @@ impl App {
             tray_click: None,
             tray_hover: None,
             starting: vec![],
+            recent_windows: Default::default(),
             switch_all: vec![],
             pasting: None,
             flight: None,
@@ -1024,6 +1027,8 @@ impl App {
         if self.screens.iter().any(|s| s.input == h) || h == 0 {
             return;
         }
+        // 新建窗口可能先收到激活消息、后进入列表，刷新时也要补记一次。
+        self.recent_windows.activate(h);
         if self.st.active != h {
             self.screen_time();
             self.st.active = h;
@@ -1135,12 +1140,18 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
-            Msg::Windows(wins::Change::List) => {
+            Msg::Windows(change @ (wins::Change::List | wins::Change::Minimizing(_))) => {
+                if let wins::Change::Minimizing(h) = change {
+                    // 直接点击后台窗口的最小化按钮时可能没有激活事件，刷新时再把当前前台放回首位。
+                    self.recent_windows.activate(h);
+                }
                 self.stir();
                 self.after(Tick::Windows, 40);
             }
             Msg::Windows(wins::Change::Foreground) => {
-                self.observe_launcher(wins::foreground());
+                let front = wins::foreground();
+                self.recent_windows.activate(wins::root_owner(front));
+                self.observe_launcher(front);
                 self.stir();
                 self.tray_foreground(false);
                 if self.start_origin.is_some() {
@@ -1623,6 +1634,7 @@ impl App {
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
         let list = self.lister.list();
+        self.recent_windows.refresh(list.iter().map(|w| (w.hwnd, w.pid)));
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();

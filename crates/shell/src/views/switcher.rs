@@ -6,6 +6,8 @@ use smooth_core::rect;
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
+/// 与任务栏窗口预览的关闭按钮保持相同的点击范围。
+const CLOSE_SIZE: f32 = 24.0;
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
@@ -66,13 +68,22 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
-        if i < 9 {
+        // 后登记的按钮优先命中，点击右上角只关闭对应窗口，不会触发整张卡片的切换。
+        let mut t = rect(r.x + 4.0, r.y + 4.0, (r.w - 8.0).max(0.0), CLOSE_SIZE);
+        let close = t.cut_right(CLOSE_SIZE);
+        ui.icon_button(close, g::CLOSE, &format!("{} {}", tr("Close"), win.title), Act::CloseWindow(*hwnd));
+        if i < 9 && t.w >= 18.0 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
-        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        // 窗口很多时先给关闭按钮和快捷键留位置，避免标题或图标覆盖按钮。
+        if t.w >= 24.0 {
+            t.cut_left(6.0);
+            ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+            t.cut_left(7.0);
+            if t.w > 0.0 {
+                ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            }
+        }
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
         ui.p.fill(shot, 11.0, c.card);
         if win.minimized {
@@ -107,6 +118,15 @@ mod tests {
                 let mut ui = Ui::new(p, &st, &st.pal, ctx);
                 draw(&mut ui);
                 shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+                // 与页面相同的逆序命中规则，验证正常和最小化窗口的按钮都不会穿透到卡片。
+                let spots = &ui.out.spots;
+                let hit = |r: smooth_core::Rect| &spots.iter().rev().find(|s| s.r.contains(r.cx(), r.cy())).unwrap().act;
+                for &(hwnd, shot) in &ui.out.thumbs {
+                    let button = spots.iter().find(|s| matches!(s.act, Act::CloseWindow(h) if h == hwnd)).unwrap();
+                    assert!(button.r.bottom() <= shot.y);
+                    assert!(matches!(hit(button.r), Act::CloseWindow(h) if *h == hwnd));
+                    assert!(matches!(hit(shot), Act::Window(h) if *h == hwnd));
+                }
             })
         })
         .unwrap();
