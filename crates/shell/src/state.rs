@@ -385,6 +385,8 @@ pub struct State {
     pub folder: Option<String>,
     pub pin_drag: Option<crate::pins::Drag>,
     pub input: os::language::Status,
+    /// 仅在按住 Win 选择布局时记录相对步数，鼠标打开菜单时仍勾选实际布局。
+    pub layout_steps: Option<isize>,
     pub preview: crate::arrange::Preview,
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -489,6 +491,7 @@ impl State {
             folder: None,
             pin_drag: None,
             input: Default::default(),
+            layout_steps: None,
             preview: Default::default(),
             other: None,
             charges: vec![],

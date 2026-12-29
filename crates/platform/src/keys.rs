@@ -19,6 +19,11 @@ pub enum Key {
     /// Win+N: the notifications in the home panel.
     Notifications,
     Tray,
+    /// Win+空格预选键盘布局，按住 Shift 时反向选择。
+    Layout(bool),
+    /// 松开最后一个 Win 键时确认，Esc 或丢失按键释放事件时取消。
+    LayoutDone,
+    LayoutCancel,
     Search,
     /// Win+V: what was copied.
     Clips,
@@ -71,6 +76,8 @@ struct Machine {
     used: bool,
     /// Something was pressed and we kept it, so Windows thinks Win was pressed alone.
     kept: bool,
+    /// 本次 Win 按下期间是否已经接管了布局切换。
+    layout: bool,
     /// Ctrl, Alt or Shift was held too, as at the beginning of a shortcut. Then letting go of Win does not mean Start.
     with: bool,
     alt: bool,
@@ -92,6 +99,7 @@ impl Default for Machine {
             win_at: 0,
             used: false,
             kept: false,
+            layout: false,
             with: false,
             alt: false,
             shift: false,
@@ -216,6 +224,9 @@ impl Machine {
                 } else if !self.down[VK_LWIN.0 as usize] && !self.down[VK_RWIN.0 as usize] {
                     self.win_async = false;
                     let active = std::mem::replace(&mut self.win, false);
+                    if std::mem::take(&mut self.layout) {
+                        out.key = Some(if active { Key::LayoutDone } else { Key::LayoutCancel });
+                    }
                     if active && !self.used && (on.win || on.win_only || self.kept) {
                         // Again, for those who hold Win back and give it to Windows only after the other key.
                         out.mask = !self.deferred;
@@ -250,6 +261,10 @@ impl Machine {
             }
             _ => {}
         }
+        // 先松开 Win 或已按 Esc 取消时，仍须拦住已接管按键的自动重复，直至松键。
+        if matches!(v, VK_SPACE | VK_ESCAPE) && was && self.eaten[vk as usize] {
+            return Verdict { swallow: true, ..Default::default() };
+        }
         if on.volume && !self.win {
             let k = match v {
                 VK_VOLUME_UP => Some(Key::VolumeUp),
@@ -275,6 +290,10 @@ impl Machine {
         }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            if self.layout && v == VK_ESCAPE && down && !was && !self.alt && !ctrl {
+                self.layout = false;
+                return Verdict { swallow: true, key: Some(Key::LayoutCancel), ..Default::default() };
+            }
             if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
                 self.kept = true;
                 return Verdict { swallow: true, chord: None, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
@@ -283,6 +302,11 @@ impl Machine {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     _ if !on.win => None,
+                    _ if v == VK_SPACE && down && !was => {
+                        self.layout = true;
+                        self.win_at = now;
+                        Some(Key::Layout(self.shift))
+                    }
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
@@ -383,6 +407,12 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         SNIP.store(GetTickCount64(), Relaxed);
                     }
                     m.agree(k.vkCode as u16, Held { win: held(VK_LWIN) || held(VK_RWIN), alt: held(VK_MENU), shift: held(VK_SHIFT), ctrl: held(VK_CONTROL) }, k.time);
+                    // 锁屏或权限切换可能吃掉 Win 松键，下一次输入不能沿用旧的预选。
+                    if !m.win && std::mem::take(&mut m.layout) {
+                        if let Some(p) = post.as_ref() {
+                            p(Key::LayoutCancel);
+                        }
+                    }
                     if on.switching && !m.alt && !held(VK_MENU) {
                         // Alt was released where we could not see it.
                         SWITCHING.store(false, Relaxed);
@@ -676,17 +706,53 @@ mod tests {
         assert_eq!(m.step(0x41, true, &ALL, 100, false), Verdict::default(), "just the letter a");
     }
     #[test]
+    fn win_space_cycles_once_per_press_and_commits_once() {
+        const SPACE: u16 = VK_SPACE.0;
+        for win in [LWIN, VK_RWIN.0] {
+            let mut m = Machine::default();
+            let turns = run(&mut m, &ALL, &[(win, true), (SPACE, true), (SPACE, true), (SPACE, false), (SPACE, true), (SPACE, false)]);
+            assert_eq!(turns.iter().filter_map(|v| v.key).collect::<Vec<_>>(), [Key::Layout(false), Key::Layout(false)]);
+            assert!(turns[1..].iter().all(|v| v.swallow && v.chord.is_none()));
+            let reverse = run(&mut m, &ALL, &[(VK_LSHIFT.0, true), (SPACE, true), (SPACE, false), (VK_LSHIFT.0, false), (win, false)]);
+            assert_eq!(reverse[1].key, Some(Key::Layout(true)));
+            assert_eq!(reverse[4], Verdict { key: Some(Key::LayoutDone), mask: true, ..Default::default() });
+            assert_eq!(run(&mut m, &ALL, &[(SPACE, true), (SPACE, false)])[0], Verdict::default());
+        }
+    }
+
+    #[test]
+    fn win_space_cancel_and_passthrough() {
+        const SPACE: u16 = VK_SPACE.0;
+        let chord = [(LWIN, true), (SPACE, true), (SPACE, false), (LWIN, false)];
+        for on in [On { win: false, ..ALL }, On { win: false, win_only: true, ..ALL }] {
+            assert!(run(&mut Machine::default(), &on, &chord).iter().all(|v| *v == Verdict::default()));
+        }
+        for modifier in [VK_LCONTROL.0, ALT] {
+            let mut m = Machine::default();
+            run(&mut m, &ALL, &[(modifier, true)]);
+            assert!(run(&mut m, &ALL, &chord).iter().all(|v| *v == Verdict::default()));
+        }
+        let mut m = Machine::default();
+        run(&mut m, &ALL, &chord[..3]);
+        let cancel = run(&mut m, &ALL, &[(VK_ESCAPE.0, true), (VK_ESCAPE.0, true), (VK_ESCAPE.0, false), (LWIN, false)]);
+        assert_eq!(cancel[0].key, Some(Key::LayoutCancel));
+        assert!(cancel[..3].iter().all(|v| v.swallow));
+        assert!(cancel[1..].iter().all(|v| v.key.is_none()));
+    }
+
+    #[test]
     fn deferred_win_and_injected_replay_for_win_space() {
         let no_win = Held { win: false, alt: false, shift: false, ctrl: false };
         let mut m = Machine::default();
         assert_eq!(m.step(LWIN, true, &ALL, 0, false), Verdict::default());
         m.agree(VK_SPACE.0, no_win, 110);
-        assert_eq!(m.step(VK_SPACE.0, true, &ALL, 110, false), Verdict::default());
-        // A downstream hook (e.g. PowerToys) re-injects Win down.
+        assert_eq!(m.step(VK_SPACE.0, true, &ALL, 110, false), Verdict { key: Some(Key::Layout(false)), mask: true, swallow: true, chord: None });
+        // 下游程序再次发送 Win 按下，不应重开菜单或漏出空格。
         assert_eq!(m.step(LWIN, true, &ALL, 110, true), Verdict::default());
-        assert_eq!(m.step(LWIN, false, &ALL, 220, false), Verdict::default());
+        assert_eq!(m.step(LWIN, false, &ALL, 220, false), Verdict { mask: true, key: Some(Key::LayoutDone), ..Default::default() });
+        assert!(m.step(VK_SPACE.0, true, &ALL, 225, false).swallow);
         m.agree(VK_SPACE.0, no_win, 236);
-        assert_eq!(m.step(VK_SPACE.0, false, &ALL, 236, false), Verdict::default());
+        assert_eq!(m.step(VK_SPACE.0, false, &ALL, 236, false), Verdict { swallow: true, ..Default::default() });
     }
     #[test]
     fn deferred_win_and_injected_replay_for_win_v_passthrough_and_kept() {

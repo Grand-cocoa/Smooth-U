@@ -98,17 +98,18 @@ pub fn draw(ui: &mut Ui) {
 mod tests {
     use super::*;
     #[test]
-    fn minimized_windows_have_a_picture_too() {
+    fn switcher_click_targets_are_independent_of_the_keyboard_selection() {
         use windows::Win32::System::WinRT::*;
         // The compositor wants one on its thread.
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        for (hwnd, minimized) in [(1, false), (2, true)] {
+        for (hwnd, minimized) in [(1, false), (2, true), (3, false)] {
             st.wins.push(smooth_platform::wins::Win { hwnd, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 0 });
             st.switch.push(hwnd);
         }
+        st.selected = 1;
         let ctx = Ctx { flat: false, apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
         let (w, h) = size(&st, ctx);
         let mut shown = vec![];
@@ -121,6 +122,9 @@ mod tests {
                 // 与页面相同的逆序命中规则，验证正常和最小化窗口的按钮都不会穿透到卡片。
                 let spots = &ui.out.spots;
                 let hit = |r: smooth_core::Rect| &spots.iter().rev().find(|s| s.r.contains(r.cx(), r.cy())).unwrap().act;
+                // 键盘选中第二张时，第一、三张依然可以直接单击，关闭按钮也独立命中。
+                let selection = ui.out.ring.unwrap().0;
+                assert!(matches!(hit(selection), Act::Window(2)));
                 for &(hwnd, shot) in &ui.out.thumbs {
                     let button = spots.iter().find(|s| matches!(s.act, Act::CloseWindow(h) if h == hwnd)).unwrap();
                     assert!(button.r.bottom() <= shot.y);
@@ -130,7 +134,7 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(shown, [1, 2]);
+        assert_eq!(shown, [1, 2, 3]);
     }
 
     #[test]

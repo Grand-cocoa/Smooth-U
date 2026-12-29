@@ -248,6 +248,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-keyboard" => What::Menu(Menu::Keyboard),
+        // 离线查看 Win+空格预选下一项时的菜单，不切换系统输入法。
+        "menu-keyboard-switch" => {
+            st.layout_steps = Some(1);
+            What::Menu(Menu::Keyboard)
+        }
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),

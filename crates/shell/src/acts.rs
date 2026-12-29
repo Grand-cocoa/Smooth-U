@@ -151,6 +151,7 @@ impl App {
                 }
             }
             Act::Window(h) => {
+                // 单击直接打开命中的窗口。先结束切换，松开 Alt 时不会再激活键盘选中的窗口。
                 self.close(false);
                 wins::activate(h);
             }
@@ -162,9 +163,6 @@ impl App {
                     self.switch_all.retain(|x| *x != h);
                     if self.switch_all.is_empty() {
                         self.end_switch(false);
-                    } else {
-                        // 卡片补位时，静止的鼠标不应选中刚好移到下面的窗口。
-                        self.switch_cursor = Some(self.pointer());
                     }
                 }
                 self.dirty |= topic::ALL;

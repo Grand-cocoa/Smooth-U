@@ -92,8 +92,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Keyboard => {
             let mut v = vec![i(QUESTION, tr("Keyboard layout"), Act::None)];
+            let selected = st.layout_steps.and_then(|steps| st.input.offset(steps)).unwrap_or(st.input.active.key);
             for k in &st.input.choices {
-                let glyph = if k.key == st.input.active.key { g::CHECK } else { g::KEYBOARD };
+                let glyph = if k.key == selected { g::CHECK } else { g::KEYBOARD };
                 v.push(i(glyph, &k.label, Act::ChooseKeyboard(k.key)));
             }
             v.extend([None, i(g::SETTINGS, tr("Language and keyboard settings"), Act::Url("ms-settings:regionlanguage".into()))]);
@@ -201,6 +202,10 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
+        // 复用布局菜单的勾选项，按键切换时额外突出即将应用的那一行。
+        if ui.st.layout_steps.is_some() && i.glyph == g::CHECK && matches!(m, Menu::Keyboard) {
+            ui.p.fill(r, 11.0, c.accent.alpha(0.18));
+        }
         ui.spot(r, &i.label, 11.0, i.act);
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
@@ -210,5 +215,31 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_previews_the_layout_without_changing_mouse_actions() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: "zh-cn", accent: None };
+        let mut st = State::new(Default::default(), look);
+        for language in [0x0804, 0x0409, 0x0411] {
+            let mut layout = smooth_platform::language::Keyboard::default();
+            layout.key.language = language;
+            st.input.choices.push(layout);
+        }
+        st.input.active = st.input.choices[0].clone();
+        for (steps, checked) in [(None, 0), (Some(1), 1), (Some(-1), 2), (Some(3), 0), (None, 0)] {
+            st.layout_steps = steps;
+            let menu = items(&st, 0, &Menu::Keyboard);
+            for (i, layout) in st.input.choices.iter().enumerate() {
+                let row = menu[i + 1].as_ref().unwrap();
+                assert_eq!(row.glyph == g::CHECK, i == checked);
+                assert!(matches!(row.act, Act::ChooseKeyboard(key) if key == layout.key));
+            }
+        }
     }
 }

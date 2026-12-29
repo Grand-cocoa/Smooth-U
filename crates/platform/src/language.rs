@@ -34,10 +34,25 @@ pub struct Status {
     pub choices: Vec<Keyboard>,
 }
 
+impl Status {
+    /// 菜单预选与松键确认使用同一顺序。同一种语言下的不同输入法也要逐项切换。
+    pub fn offset(&self, steps: isize) -> Option<Key> {
+        let n = self.choices.len() as isize;
+        if n == 0 {
+            return None;
+        }
+        let current = self.choices.iter().position(|k| k.key == self.active.key);
+        let start = current.map_or(if steps > 0 { -1 } else { 0 }, |i| i as isize);
+        Some(self.choices[(start + steps).rem_euclid(n) as usize].key)
+    }
+}
+
 pub enum Cmd {
     Watch(bool),
     Menu(Option<isize>),
     Choose(isize, Key),
+    /// 按照打开菜单时读取的前台布局移动，快速松键也无需等待界面绘制。
+    Cycle(isize, isize),
     Toggle(isize),
 }
 
@@ -266,6 +281,17 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                         post(Event::Failed);
                     }
                 }
+                Ok(Cmd::Cycle(window, steps)) => {
+                    // 菜单打开、松键确认、菜单关闭按顺序到达。输入焦点已经移走时放弃本次切换。
+                    let h = util::hwnd(window);
+                    if !h.is_invalid() && target == Some(window) && unsafe { GetForegroundWindow() } == h {
+                        if let Some(key) = last.offset(steps).filter(|key| *key != last.active.key) {
+                            if !choose(m, h, key, &choices) {
+                                post(Event::Failed);
+                            }
+                        }
+                    }
+                }
                 Ok(Cmd::Toggle(window)) => {
                     let h = util::hwnd(window);
                     let lang = layout(h) as u16;
@@ -281,7 +307,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 }
                 _ => {}
             }
-            if !watching {
+            // 隐藏语言标识时不轮询，但仍要在 Win+空格打开菜单时读取一次布局。
+            if !watching && target.is_none() {
                 continue;
             }
             let h = target.filter(|w| crate::wins::exists(*w)).map_or_else(|| unsafe { GetForegroundWindow() }, util::hwnd);
@@ -316,6 +343,23 @@ mod tests {
         assert_eq!(conversion(4, 0x401, true), 0);
         assert_eq!(conversion(4, 0, false), 1);
         assert_eq!(conversion(18, 0x401, true), 0x400);
+    }
+
+    #[test]
+    fn layout_steps_wrap_and_distinguish_profiles() {
+        let mut status = Status::default();
+        assert_eq!(status.offset(1), None);
+        let profile = |n| Keyboard { key: Key { language: 0x804, layout: 0x8040804, profile: GUID::from_u128(n), ..Default::default() }, ..Default::default() };
+        status.active = profile(1);
+        status.choices.push(profile(1));
+        assert_eq!(status.offset(1), Some(status.active.key));
+        status.choices.extend([profile(2), profile(3)]);
+        for (steps, expected) in [(1, 2), (2, 3), (3, 1), (-1, 3), (-4, 3), (0, 1)] {
+            assert_eq!(status.offset(steps), Some(profile(expected).key));
+        }
+        status.active = profile(4);
+        assert_eq!(status.offset(1), Some(profile(1).key));
+        assert_eq!(status.offset(-1), Some(profile(3).key));
     }
 
     #[test]

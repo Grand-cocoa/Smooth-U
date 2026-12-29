@@ -223,8 +223,6 @@ pub struct App {
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
     pub last: (i32, i32),
-    /// Cursor position when the switcher opened; hover selection waits until it moves.
-    pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
@@ -358,7 +356,6 @@ impl App {
             hover: None,
             pointer: None,
             last: (0, 0),
-            switch_cursor: None,
             key_used: false,
             turned: 0,
             grab: crate::input::Grab::None,
@@ -1068,7 +1065,11 @@ impl App {
                 st.input = status;
                 self.dirty |= topic::LANGUAGE;
             }
-            Msg::Language(os::language::Event::Failed) => self.say(tr("Input language"), tr("Could not switch here. Try Win + Space.")),
+            Msg::Language(os::language::Event::Failed) => {
+                // 接管 Win+空格后不能再提示用户反复尝试同一个快捷键。
+                let reason = if st.cfg.general.win_key { tr("Windows did not allow it") } else { tr("Could not switch here. Try Win + Space.") };
+                self.say(tr("Input language"), reason);
+            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1150,6 +1151,9 @@ impl App {
             }
             Msg::Windows(wins::Change::Foreground) => {
                 let front = wins::foreground();
+                if self.st.layout_steps.is_some() && self.input_target != Some(front) {
+                    self.close_menu();
+                }
                 self.recent_windows.activate(wins::root_owner(front));
                 self.observe_launcher(front);
                 self.stir();
@@ -1503,10 +1507,13 @@ impl App {
     }
     pub fn start_over(&mut self) {
         self.stop_tray_hover();
+        if self.input_target.is_some() {
+            self.close_menu();
+        }
         self.game_start = Default::default();
         self.cancel(Tick::NativeStart);
         self.release_start();
-        (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
+        (self.shown, self.hover, self.pointer, self.focus) = (Shown::default(), None, None, None);
         self.grab = crate::input::Grab::None;
         self.st.preview = Default::default();
         self.gfx.recover();
@@ -2009,9 +2016,6 @@ impl App {
         self.st.monitor = monitor;
         self.focus = None;
         self.set_field(None);
-        if fresh {
-            self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
-        }
         if fresh || was {
             self.prepare(&what);
         }
@@ -2029,7 +2033,6 @@ impl App {
                 }
                 if switcher && wins::foreground() == h {
                     win::release_cursor();
-                    self.switch_cursor = Some(self.pointer());
                 }
             }
         }
@@ -2124,7 +2127,6 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
         self.soft = false;
-        self.switch_cursor = None;
         self.dirty |= topic::VIEW;
         self.later(Tick::Trim, 5000);
         let mine = wins::foreground();
@@ -2150,10 +2152,33 @@ impl App {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
     }
+    /// Win+空格沿用语言标识的菜单和位置。只在第一次按下时记录输入窗口，连按时只移动预选。
+    pub fn cycle_layout(&mut self, back: bool) {
+        let by = if back { -1 } else { 1 };
+        if let Some(steps) = &mut self.st.layout_steps {
+            *steps += by;
+            self.dirty |= topic::LANGUAGE;
+            return;
+        }
+        self.close_menu();
+        let monitor = self.here();
+        let Some(screen) = self.screen(monitor) else { return };
+        let anchor = screen.surface(Slot::Bar(Island::Status)).filter(|_| screen.side.shows(Island::Status)).and_then(|bar| {
+            let button = bar.page.out.spots.iter().find(|s| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard))))?;
+            Some(button.r.offset(bar.rect.x, bar.rect.y).center_point())
+        });
+        // 关闭语言标识、隐藏栏或尚未绘制时，仍可从任务栏所在边缘呼出菜单。
+        let edge = if self.st.cfg.bar.edge == Edge::Bottom { screen.ctx.h } else { 0.0 };
+        let (x, y) = anchor.unwrap_or((screen.ctx.w, edge));
+        self.st.layout_steps = Some(by);
+        self.open_menu(What::Menu(Menu::Keyboard), monitor, x, y);
+    }
+
     pub fn close_menu(&mut self) {
+        let shortcut = self.st.layout_steps.take().is_some();
         if let Some(target) = self.input_target.take() {
             let fg = wins::foreground();
-            if self.screens.iter().any(|s| s.input == fg) && wins::exists(target) && target != fg {
+            if !shortcut && self.screens.iter().any(|s| s.input == fg) && wins::exists(target) && target != fg {
                 wins::front(target);
             }
             let _ = self.to.language.send(os::language::Cmd::Menu(None));
@@ -2165,6 +2190,9 @@ impl App {
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
         self.stop_tray_hover();
+        if self.input_target.is_some() {
+            self.close_menu();
+        }
         if what == What::Menu(Menu::Keyboard) {
             self.input_target = Some(wins::foreground());
             let _ = self.to.language.send(os::language::Cmd::Menu(self.input_target));
@@ -2175,7 +2203,8 @@ impl App {
         self.focus = None;
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
-        if !self.run.hands_off {
+        // 快捷键预选期间不抢走文本框焦点，松开 Win 后直接给原窗口应用布局。
+        if !self.run.hands_off && self.st.layout_steps.is_none() {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 if wins::foreground() != h {
                     self.before = wins::foreground();

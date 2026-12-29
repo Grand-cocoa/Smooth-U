@@ -112,12 +112,7 @@ impl App {
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        let pos = (sx, sy);
-        self.last = pos;
-        if self.switch_cursor.is_some() && pointer_moved(&mut self.switch_cursor, pos) && matches!(self.hover, Some((_, Slot::Sheet, _))) {
-            // Re-evaluate hover if a synthetic move already cached the spot under the still cursor.
-            self.hover = None;
-        }
+        self.last = (sx, sy);
         if matches!(self.grab, Grab::Window) {
             return self.haul();
         }
@@ -299,15 +294,7 @@ impl App {
         }
         let spot = spot.map(|(s, _)| s);
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
-        // Pointing chooses in the switcher only after the cursor has moved.
-        if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
-            if self.switch_cursor.is_none() {
-                if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
-                    self.st.selected = i;
-                    self.dirty |= topic::VIEW;
-                }
-            }
-        }
+        // 悬停只更新鼠标反馈。Alt+Tab 的键盘选中项不随指针移动或卡片重排而改变。
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
@@ -1241,6 +1228,16 @@ impl App {
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
+            Key::Layout(back) => self.cycle_layout(back),
+            Key::LayoutDone | Key::LayoutCancel => {
+                if let (Some(target), Some(steps)) = (self.input_target, self.st.layout_steps) {
+                    // 先确认再关闭。若用户已用鼠标选中某一行，菜单已经关闭，不会重复切换。
+                    if k == Key::LayoutDone && steps != 0 {
+                        let _ = self.to.language.send(smooth_platform::language::Cmd::Cycle(target, steps));
+                    }
+                    self.close_menu();
+                }
+            }
             Key::Notifications => {
                 if self.panel() == Some(&What::Home) && self.st.tab != Tab::Notes {
                     self.set_field(None);
@@ -1324,9 +1321,8 @@ impl App {
         });
     }
     fn choose(&mut self, by: isize) {
-        let n = self.st.switch.len();
-        if n > 0 {
-            self.st.selected = (self.st.selected as isize + by).rem_euclid(n as isize) as usize;
+        if let Some(next) = smooth_core::switcher::step(&self.st.switch, self.st.selected, by) {
+            self.st.selected = next;
             self.dirty |= topic::VIEW;
         }
     }
@@ -1514,17 +1510,6 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
     }
 }
 
-fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
-    match *origin {
-        Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
-        Some(_) => {
-            *origin = None;
-            true
-        }
-        None => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1566,16 +1551,5 @@ mod tests {
         assert_eq!(next(14, -1.0), Some(12));
         assert_eq!(next(12, -1.0), None);
         assert_eq!(next(14, 1.0), None);
-    }
-
-    #[test]
-    fn switcher_ignores_still_cursor_until_it_moves() {
-        let mut origin = Some((500, 300));
-        assert!(!pointer_moved(&mut origin, (500, 300)));
-        assert!(!pointer_moved(&mut origin, (504, 297)));
-        assert_eq!(origin, Some((500, 300)));
-        assert!(pointer_moved(&mut origin, (505, 300)));
-        assert_eq!(origin, None);
-        assert!(pointer_moved(&mut origin, (500, 300)));
     }
 }

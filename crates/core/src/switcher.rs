@@ -26,6 +26,11 @@ impl RecentWindows {
     }
 }
 
+/// Tab 和 Shift+Tab 只从键盘当前选中项前进或后退，首尾循环。
+pub fn step(windows: &[isize], selected: usize, by: isize) -> Option<usize> {
+    (!windows.is_empty()).then(|| (selected as isize + by).rem_euclid(windows.len() as isize) as usize)
+}
+
 /// 关闭其他窗口时保留原选择。关闭所选窗口时优先选择下一项，末项则退回上一项。
 pub fn remove(windows: &mut Vec<isize>, selected: &mut usize, hwnd: isize) {
     if let Some(i) = windows.iter().position(|&h| h == hwnd) {
@@ -84,6 +89,18 @@ mod tests {
         assert_eq!(recent.snapshot(), [3, 2, 4]);
         recent.activate(4);
         assert_eq!(recent.snapshot(), [4, 3, 2]);
+    }
+
+    #[test]
+    fn tab_advances_one_window_and_wraps_in_both_directions() {
+        let windows = [11, 22, 33];
+        let mut selected = 0;
+        for (by, expected) in [(1, 22), (1, 33), (1, 11), (-1, 33), (-1, 22)] {
+            selected = step(&windows, selected, by).unwrap();
+            assert_eq!(windows[selected], expected);
+        }
+        assert_eq!(step(&[11], 0, 1), Some(0));
+        assert_eq!(step(&[], 0, 1), None);
     }
 
     #[test]
