@@ -19,10 +19,11 @@ fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
 }
 
-fn tray_label(st: &State, i: usize) -> String {
+/// 悬停提示保留应用指定的分行和空行。先处理 Windows 的组合换行，避免多出一行。
+fn tray_tip(st: &State, i: usize) -> String {
     let icon = &st.tray[i];
     if !icon.tip.trim().is_empty() {
-        return icon.tip.replace(['\r', '\n'], " ");
+        return icon.tip.replace("\r\n", "\n").replace('\r', "\n");
     }
     // 自绘预览的应用经常不提供文字。无障碍名称和普通提示也应能区分不同图标。
     let name = smooth_platform::util::file_stem(&icon.exe);
@@ -40,8 +41,9 @@ pub(super) fn toggle_pin(key: String) -> Act {
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
-    let tip = tray_label(ui.st, i);
-    let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
+    let tip = tray_tip(ui.st, i);
+    // 无障碍名称和固定图标列表仍使用单行，只有悬停气泡展示完整分行。
+    let s = ui.spot(q, &tip.replace('\n', " "), 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
     ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
@@ -408,7 +410,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for i in tray(st) {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
                 let key = st.tray[i].pin_key.clone();
-                let label = tray_label(st, i);
+                let label = tray_tip(st, i).replace('\n', " ");
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
                 ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
@@ -540,22 +542,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_label_prefers_status_then_application_name() {
+    fn tray_tip_preserves_lines_and_falls_back_to_application_name() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         st.tray.push(smooth_platform::tray::Icon::default());
-        assert_eq!(tray_label(&st, 0), tr("App in the background"));
+        assert_eq!(tray_tip(&st, 0), tr("App in the background"));
         st.tray[0].exe = r"C:\Apps\Weixin.exe".into();
         st.tray[0].tip = "  \n".into();
-        assert_eq!(tray_label(&st, 0), "微信");
+        assert_eq!(tray_tip(&st, 0), "微信");
         st.tray[0].exe = r"C:\Apps\QQNT.exe".into();
-        assert_eq!(tray_label(&st, 0), "QQ");
+        assert_eq!(tray_tip(&st, 0), "QQ");
         st.tray[0].exe = r"C:\Apps\Sync.exe".into();
-        assert_eq!(tray_label(&st, 0), "Sync");
+        assert_eq!(tray_tip(&st, 0), "Sync");
         st.apps.push(smooth_platform::apps::App { target: r"C:\Apps\sync.exe".into(), name: "同步助手".into(), ..Default::default() });
-        assert_eq!(tray_label(&st, 0), "同步助手");
-        st.tray[0].tip = "同步助手\n已同步".into();
-        assert_eq!(tray_label(&st, 0), "同步助手 已同步");
+        assert_eq!(tray_tip(&st, 0), "同步助手");
+        for newline in ["\r\n", "\n", "\r"] {
+            st.tray[0].tip = format!("同步助手{newline}已同步{newline}{newline}  剩余空间 8 GB");
+            assert_eq!(tray_tip(&st, 0), "同步助手\n已同步\n\n  剩余空间 8 GB");
+        }
     }
 
     #[test]

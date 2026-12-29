@@ -515,7 +515,7 @@ impl Overlay {
                     let source = app_bar.map_or(p.from, |b| b.rect);
                     layout::above(st, cx.ctx, rect(cx.ctx.w / 2.0, source.y, 0.0, source.h), s, 10.0)
                 }
-                w if compact && (matches!(w, What::Tip(_) | What::Menu(_)) && panel.is_none() || panel_owner(w) == Some(Island::Status)) => {
+                w if compact && (matches!(w, What::Tip(_) | What::TrayTip(_) | What::Menu(_)) && panel.is_none() || panel_owner(w) == Some(Island::Status)) => {
                     let anchor = places.iter().find(|p| p.0 == Island::Status).map_or(p.from, |p| p.1);
                     let x = (p.from.cx() - s.0 / 2.0).clamp(8.0, (cx.ctx.w - s.0 - 8.0).max(8.0));
                     let above = anchor.y - s.1 - 8.0;
@@ -528,7 +528,7 @@ impl Overlay {
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
-                What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
+                What::Tip(_) | What::TrayTip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
                 w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }

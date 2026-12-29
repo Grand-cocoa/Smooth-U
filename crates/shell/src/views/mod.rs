@@ -75,7 +75,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::Keyboard) => tr("Keyboard layout").into(),
         What::Menu(_) => tr("Menu").into(),
-        What::Tip(t) => t.clone(),
+        What::Tip(t) | What::TrayTip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -112,7 +112,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(Menu::Bluetooth(_)) => VIEW | NET,
         What::Menu(Menu::Keyboard) => VIEW | LANGUAGE,
         What::Menu(_) => VIEW,
-        What::Tip(_) => 0,
+        What::Tip(_) | What::TrayTip(_) => 0,
         What::Settings(Page::Bar) => ARRANGE | VIEW | EDIT | ICONS | UPDATE,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
@@ -170,6 +170,23 @@ pub fn key(st: &State, w: &What) -> Key {
     Key { shell, content }
 }
 
+/// 托盘提示与普通提示沿用同一字号、最大文字宽度和单行高度。
+const TIP_FONT: f32 = 12.5;
+const TIP_MAX_WIDTH: f32 = 420.0;
+const TIP_HEIGHT: f32 = 30.0;
+const TIP_PAD_X: f32 = 11.0;
+const TIP_PAD_Y: f32 = 6.0;
+
+/// 先按最长一行定宽，再用实际可用宽度测量折行后的高度，避免末行被裁掉。
+fn tray_tip_size(sh: &Shared, ctx: Ctx, text: &str) -> (f32, f32) {
+    let margin = 2.0 * crate::layout::MARGIN;
+    let limit = (ctx.w - margin - 2.0 * TIP_PAD_X).clamp(1.0, TIP_MAX_WIDTH);
+    let natural = sh.measure(text, TIP_FONT, 400, None).0.ceil();
+    let width = natural.min(limit).max(1.0);
+    let height = if text.contains('\n') || natural > limit { sh.measure(text, TIP_FONT, 400, Some(width)).1.ceil() + 2.0 * TIP_PAD_Y } else { TIP_HEIGHT };
+    (width + 2.0 * TIP_PAD_X, height.min((ctx.h - margin).max(TIP_HEIGHT)))
+}
+
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
@@ -187,7 +204,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::size(st, ctx, w),
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
-        What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::TrayTip(t) if swatch(t).is_none() => tray_tip_size(sh, ctx, t),
+        What::Tip(t) | What::TrayTip(t) => (sh.measure(t, TIP_FONT, 400, None).0.min(TIP_MAX_WIDTH).ceil() + 2.0 * TIP_PAD_X + if swatch(t).is_some() { 22.0 } else { 0.0 }, TIP_HEIGHT),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
@@ -208,7 +226,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Compact | What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
-        What::Tip(_) => 11.0,
+        What::Tip(_) | What::TrayTip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
@@ -229,13 +247,17 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::draw(ui, *q),
         What::Widget(_) | What::Weather | What::Windows(_) | What::Carried(_) => widgets::draw(ui, w),
         What::Menu(m) => menu::draw(ui, m),
-        What::Tip(t) => {
+        What::TrayTip(t) if ui.p.area().h > TIP_HEIGHT => {
+            // 多行状态左对齐，方便对应阅读每行的标题和数值。
+            ui.para(t, ui.p.area().inset(TIP_PAD_X, TIP_PAD_Y), TIP_FONT, ui.c.text);
+        }
+        What::Tip(t) | What::TrayTip(t) => {
             let mut a = ui.p.area();
             if let Some(c) = swatch(t) {
                 a.cut_left(9.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
-            ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            ui.center(t, a.inset(6.0, 0.0), TIP_FONT, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
@@ -260,6 +282,64 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_tip_sizes_follow_line_breaks_and_available_width() {
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = Ctx { flat: false, apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let one = tray_tip_size(&sh, ctx, "同步助手");
+        let two = tray_tip_size(&sh, ctx, "同步助手\n完成");
+        let blank = tray_tip_size(&sh, ctx, "同步助手\n\n完成");
+        assert_eq!(one.1, TIP_HEIGHT);
+        assert_eq!(two.0, one.0);
+        assert!(one.1 < two.1 && two.1 < blank.1);
+
+        let long = "已同步的文件和文件夹".repeat(10);
+        let (w, h) = tray_tip_size(&sh, ctx, &long);
+        assert_eq!(w, TIP_MAX_WIDTH + 2.0 * TIP_PAD_X);
+        assert!(h > TIP_HEIGHT);
+        let narrow = Ctx { w: 320.0, h: 240.0, ..ctx };
+        let (nw, nh) = tray_tip_size(&sh, narrow, &long);
+        assert!(nw <= narrow.w - 2.0 * crate::layout::MARGIN && nh > h);
+        assert!(tray_tip_size(&sh, narrow, &"好\n".repeat(50)).1 <= narrow.h - 2.0 * crate::layout::MARGIN);
+    }
+
+    #[test]
+    fn tray_tip_renders_every_line_at_fractional_scales() {
+        use smooth_core::rect;
+        use windows::Win32::System::WinRT::*;
+        let options = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(options) }.unwrap();
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: false, h24: true, language: "zh-cn", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { flat: false, apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        st.tray.push(Default::default());
+        st.tray[0].tip = "同步助手\r\n已同步\n剩余空间".into();
+        let mut tip = String::new();
+        gfx.offscreen(32, 32, 1.0, |p| {
+            let mut ui = Ui::new(p, &st, &st.pal, ctx);
+            quick::tray_icon(&mut ui, 0, rect(0.0, 0.0, 32.0, 32.0));
+            let icon = &ui.out.spots[0];
+            assert_eq!(icon.label, "同步助手 已同步 剩余空间");
+            tip = icon.tip.clone().unwrap();
+        })
+        .unwrap();
+        assert_eq!(tip, "同步助手\n已同步\n剩余空间");
+        let what = What::TrayTip(tip);
+        let (w, h) = size(&st, &gfx.shared, ctx, &what);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (width, height) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+            let pixels = gfx.offscreen(width, height, scale, |p| draw(&mut Ui::new(p, &st, &st.pal, ctx), &what)).unwrap();
+            // 直接检查三行所在区域是否有文字像素，避免只测量了高度却仍按单行绘制。
+            let stride = width as usize * 4;
+            for line in 0..3 {
+                let offset = |n: usize| ((TIP_PAD_Y + (h - 2.0 * TIP_PAD_Y) * n as f32 / 3.0) * scale) as usize * stride;
+                assert!(pixels[offset(line)..offset(line + 1)].as_chunks::<4>().0.iter().any(|p| p[3] > 30), "缩放 {scale} 下第 {} 行未绘制", line + 1);
+            }
+        }
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

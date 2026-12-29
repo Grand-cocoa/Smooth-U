@@ -437,7 +437,8 @@ impl App {
             if self.soft {
                 self.close(false);
             }
-            self.shown.tip = Some(Panel { what: What::Tip(t), monitor: mon, from: r });
+            let what = if matches!(s.act, Act::Tray(_)) { What::TrayTip(t) } else { What::Tip(t) };
+            self.shown.tip = Some(Panel { what, monitor: mon, from: r });
             self.dirty |= topic::VIEW;
         }
     }

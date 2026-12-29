@@ -45,6 +45,8 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    /// 托盘应用提供的状态文字，允许多行和自动折行。
+    TrayTip(String),
     Settings(Page),
     Welcome(u8),
 }
