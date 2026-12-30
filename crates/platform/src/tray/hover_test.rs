@@ -18,6 +18,7 @@ unsafe extern "system" fn record(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
 
 #[test]
 fn hover_callbacks() {
+    let _guard = TEST_HOVER.lock().unwrap();
     let class = w!("SmoothU.HoverTest");
     let instance = unsafe { GetModuleHandleW(None) }.expect("无法获取测试模块句柄").into();
     let window = unsafe {
@@ -53,13 +54,16 @@ fn hover_callbacks() {
     }
 
     let modern = |point, msg| (point, ((UID << 16) | msg) as isize);
-    let moves = vec![modern(0x0008_fff6, WM_MOUSEMOVE), modern(0x0009_fff7, WM_MOUSEMOVE)];
-    assert_eq!(passed, [moves[0]]);
+    let moves = vec![modern(0x0008_fff6, WM_MOUSEMOVE), modern(0x0008_fff6, WM_MOUSEHOVER), modern(0x0009_fff7, WM_MOUSEMOVE)];
+    assert_eq!(passed, [moves[0], moves[1], modern(0x0008_fff6, WM_MOUSELEAVE)]);
     let mut popup = moves.clone();
     popup.push(modern(0x0009_fff7, NIN_POPUPOPEN));
+    popup.push(modern(0x0009_fff7, WM_MOUSELEAVE));
     popup.push(modern(0x0009_fff7, NIN_POPUPCLOSE));
     assert_eq!(results[0], (true, false, popup), "新版协议应只打开和关闭一次预览");
-    let legacy = vec![(UID as usize, WM_MOUSEMOVE as isize); 2];
+    let legacy = [WM_MOUSEMOVE, WM_MOUSEHOVER, WM_MOUSEMOVE, WM_MOUSELEAVE].map(|m| (UID as usize, m as isize)).to_vec();
+    let mut moves = moves;
+    moves.push(modern(0x0009_fff7, WM_MOUSELEAVE));
     assert_eq!(results[1], (false, false, legacy), "旧版协议应只发送两次移动消息");
     assert_eq!(results[2], (false, false, moves), "要求显示提示文字时应只发送移动消息");
 }
